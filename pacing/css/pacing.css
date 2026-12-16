@@ -86,6 +86,14 @@ button { font: inherit; color: inherit; }
 .facts small { display: block; font-size: 9.5px; letter-spacing: .1em; color: var(--muted); text-transform: uppercase; }
 .facts b { font-size: 16px; }
 .note { font-size: 11px; color: var(--muted); margin-top: 8px; }
+.fold { margin: 6px 0 4px; }
+.fold-h { width: calc(100% - 2 * var(--gutter)); margin: 12px var(--gutter) 8px; padding: 12px 14px; display: flex; align-items: center; gap: 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; cursor: pointer; text-align: left; }
+.fold-h > span { flex: 1; font-size: 18px; font-weight: 600; }
+.fold-h > b { font-size: 12px; font-weight: 500; color: var(--muted); background: var(--surface2); border-radius: 12px; padding: 3px 10px; }
+.fold-h .chev { color: var(--muted); transition: transform .15s; }
+.fold.open > .fold-h .chev { transform: rotate(180deg); }
+.fold-body { display: none; }
+.fold.open > .fold-body { display: block; }
 h2.sec { margin: 18px var(--gutter) 8px; font-size: 18px; }
 .legend { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 var(--gutter) 10px; font-size: 11px; color: var(--muted); }
 .legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 4px; }

@@ -19,7 +19,7 @@ const state = {
   saved: store.get('route', null), // { name, pts }
   objective: store.get('objective', 'good'),
   date: store.get('date', ''),
-  temp: 17, tempFrom: '', view: 'home', open: -1,
+  temp: 17, tempFrom: '', view: 'home', open: -1, fold: {},
 };
 if (!OBJECTIVES[state.objective]) state.objective = 'good';
 
@@ -194,12 +194,18 @@ function segmentsHtml() {
 
 function nutritionHtml() {
   const n = nutri;
-  let h = `<h2 class="sec">Nutrición</h2><p class="hint">${state.tempFrom ? esc(state.tempFrom) + '.' : `Sin fecha no hay previsión: el líquido está calculado para un día de unos ${state.temp} °C.`} Hidratos según el objetivo; el sodio y el líquido, según el calor.</p>
+  let h = `<p class="hint">${state.tempFrom ? esc(state.tempFrom) + '.' : `Sin fecha no hay previsión: el líquido está calculado para un día de unos ${state.temp} °C.`} Hidratos según el objetivo; el sodio y el líquido, según el calor.</p>
     <div class="totals"><div><b>${num(n.gph, 1)} g/h</b>hidratos</div><div><b>${n.totalCarbs} g</b>total</div><div><b>${n.count}</b>tomas</div><div><b>${n.naPerHour} mg/h</b>sodio</div></div>`;
   for (const x of n.items) {
     h += `<div class="take"><span class="ic">${TAKE_ICON[x.type]}</span><div class="tx"><b>${esc(fmtDur(x.ms))}</b> <span>${esc(x.where)} · ${esc(TYPE_LABEL[x.type])}</span><br>${esc(x.note)}</div><div class="am">${x.grams} g<small>${x.ml} ml</small></div></div>`;
   }
   return h;
+}
+
+/** Sección plegable. Por defecto abierta si es corta y plegada si es larga (para no tener que bajar hasta el final). */
+function fold(id, title, badge, body) {
+  const open = state.fold[id] ?? (id === 'segs' ? plan.segments.length <= 8 : nutri.count <= 10);
+  return `<section class="fold${open ? ' open' : ''}" id="fold-${id}"><button class="fold-h" data-fold="${id}" aria-expanded="${open}"><span>${title}</span><b>${badge}</b>${ICON.chev}</button><div class="fold-body">${body}</div></section>`;
 }
 
 function routeView() {
@@ -212,7 +218,7 @@ function routeView() {
   h += `<p class="q">¿Cuándo la vas a hacer?</p><label class="field">📅 <input type="date" id="date" value="${esc(state.date)}" aria-label="¿Cuándo la vas a hacer?"></label>`;
   h += `<div class="card plan"><h3>El plan</h3><p>${esc(strat.text)}</p><div class="badges">${strat.chips.map((c) => `<span class="badge ${c.type}">${esc(c.text)}</span>`).join('')}</div></div>`;
   h += `<p class="hint">IF ${num(plan.IF, 2)} · NP ${Math.round(plan.np)} W · media ${Math.round(plan.avgPower)} W · ${Math.round(plan.kj)} kJ · TSS ≈ ${Math.round(plan.tss)} <span class="note">(estimado con un modelo físico propio, no medido)</span></p>`;
-  h += segmentsHtml() + nutritionHtml();
+  h += fold('segs', 'Tramos', plan.segments.length, segmentsHtml()) + fold('nutri', 'Nutrición', `${nutri.count} tomas · ${num(nutri.gph, 0)} g/h`, nutritionHtml());
   return `<div id="routeroot">${h}</div>`;
 }
 
@@ -252,6 +258,7 @@ function openRoute() { if (state.view === 'route') render(); else pushRoute(); }
 
 function setOpen(i) {
   state.open = state.open === i ? -1 : i;
+  if (state.open >= 0) state.fold.segs = true;
   render();
   if (state.open >= 0) $('#seg' + i)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
@@ -380,6 +387,12 @@ function closeMap() { const el = $('#mapview'); if (el) { el._map?.remove(); el.
 
 // ---------- Eventos ----------
 document.addEventListener('click', async (ev) => {
+  const foldBtn = ev.target.closest('[data-fold]');
+  if (foldBtn) {
+    const id = foldBtn.dataset.fold, sec = $('#fold-' + id), open = !sec.classList.contains('open');
+    sec.classList.toggle('open', open); foldBtn.setAttribute('aria-expanded', open); state.fold[id] = open;
+    return;
+  }
   const segBtn = ev.target.closest('[data-seg]');
   if (segBtn && state.view === 'route') { setOpen(+segBtn.dataset.seg); return; }
   const objBtn = ev.target.closest('[data-obj]');
