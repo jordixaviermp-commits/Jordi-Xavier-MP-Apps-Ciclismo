@@ -1,7 +1,8 @@
 // Interfaz de Pacing: inicio, ruta (perfil, objetivo, tramos, nutrición) y mapa.
 import { parseGPX, parseFIT, buildTrack, findClimbs, pointAt, decimate, gradeColor } from './track.js';
-import { OBJECTIVES, DEFAULT_PROFILE, profileFromQuery, planRoute, planAt, nutritionPlan, strategyText, freshness, planAsText,
-  fmtDur, fmtKm, fmtPct, TYPE_LABEL } from './pacing.js';
+import { OBJECTIVES, DEFAULT_PROFILE, profileFromQuery, planRoute, planAt, strategyText, freshness, planAsText,
+  fmtDur, fmtKm, fmtPct } from './pacing.js';
+import { initFuel } from './fuelui.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app');
@@ -19,11 +20,13 @@ const state = {
   saved: store.get('route', null), // { name, pts }
   objective: store.get('objective', 'good'),
   date: store.get('date', ''),
-  temp: 17, tempFrom: '', view: 'home', open: -1,
+  temp: 17, tempFrom: '', view: 'home', open: -1, fold: {},
 };
 if (!OBJECTIVES[state.objective]) state.objective = 'good';
 
-let track = null, climbs = [], plan = null, nutri = null, strat = null;
+let track = null, climbs = [], plan = null, strat = null;
+const fuel = initFuel({ store, esc, num, $, dlg: (h) => dlg(h), toast, get ICON() { return ICON; }, profileSvg: (...x) => profileSvg(...x), bindScrub: (...x) => bindScrub(...x),
+  rerender: () => render(), open: () => pushFuel() });
 
 function toast(msg, ms = 2600) {
   const t = $('#toast'); t.textContent = msg; t.classList.add('on');
@@ -41,11 +44,11 @@ function loadTrack() {
   } catch (e) { toast('No se pudo leer la ruta guardada'); state.saved = null; store.del('route'); }
 }
 function compute() {
-  if (!track) { plan = nutri = strat = null; return; }
+  if (!track) { plan = strat = null; return; }
   const prof = { ...DEFAULT_PROFILE, ...(state.profile || {}) };
   plan = planRoute(track.points, prof, state.objective, { climbs });
-  nutri = nutritionPlan(plan, state.objective, state.temp);
-  strat = strategyText(plan, state.saved.name || 'La ruta', nutri);
+  const sum = fuel.compute({ plan, track, name: state.saved.name || 'Ruta', objective: state.objective, weight: prof.weight, tempC: state.temp, tempFrom: state.tempFrom });
+  strat = strategyText(plan, state.saved.name || 'La ruta', { gph: sum?.gph ?? 0 });
 }
 
 async function loadWeather() {
@@ -56,7 +59,7 @@ async function loadWeather() {
   try {
     const mid = pointAt(track.points, track.distance / 2);
     const url = `https://api.open-meteo.com/v1/forecast?latitude=${mid.lat.toFixed(2)}&longitude=${mid.lon.toFixed(2)}&daily=temperature_2m_max,temperature_2m_min&start_date=${state.date}&end_date=${state.date}&timezone=auto`;
-    const j = await (await fetch(url)).json();
+    const j = await (await fetch(url, AbortSignal.timeout ? { signal: AbortSignal.timeout(4000) } : undefined)).json();
     const hi = j.daily.temperature_2m_max[0], lo = j.daily.temperature_2m_min[0];
     if (Number.isFinite(hi) && Number.isFinite(lo)) { state.temp = Math.round((hi * 0.7 + lo * 0.3)); state.tempFrom = `Previsión: ${Math.round(lo)}–${Math.round(hi)} °C`; }
   } catch { state.temp = 17; }
@@ -76,7 +79,6 @@ const KIND = {
   climb: { c: 'var(--orange)', g: '▲' }, descent: { c: 'var(--blue)', g: '▼' },
   rolling: { c: 'var(--accent)', g: '≈' }, flat: { c: 'var(--muted)', g: '▬' },
 };
-const TAKE_ICON = { gel: '⚡', drink: '💧', solid: '🍌' };
 
 /** Perfil de altimetría del recorrido (SVG responsive). `sel` resalta un tramo; `markers` pone los puertos. */
 function profileSvg(id, { sel = null, markers = true, h = 150 } = {}) {
@@ -192,14 +194,10 @@ function segmentsHtml() {
   }).join('');
 }
 
-function nutritionHtml() {
-  const n = nutri;
-  let h = `<h2 class="sec">Nutrición</h2><p class="hint">${state.tempFrom ? esc(state.tempFrom) + '.' : `Sin fecha no hay previsión: el líquido está calculado para un día de unos ${state.temp} °C.`} Hidratos según el objetivo; el sodio y el líquido, según el calor.</p>
-    <div class="totals"><div><b>${num(n.gph, 1)} g/h</b>hidratos</div><div><b>${n.totalCarbs} g</b>total</div><div><b>${n.count}</b>tomas</div><div><b>${n.naPerHour} mg/h</b>sodio</div></div>`;
-  for (const x of n.items) {
-    h += `<div class="take"><span class="ic">${TAKE_ICON[x.type]}</span><div class="tx"><b>${esc(fmtDur(x.ms))}</b> <span>${esc(x.where)} · ${esc(TYPE_LABEL[x.type])}</span><br>${esc(x.note)}</div><div class="am">${x.grams} g<small>${x.ml} ml</small></div></div>`;
-  }
-  return h;
+/** Sección plegable. Por defecto abierta si es corta y plegada si es larga (para no tener que bajar hasta el final). */
+function fold(id, title, badge, body) {
+  const open = state.fold[id] ?? (id === 'segs' ? plan.segments.length <= 8 : true);
+  return `<section class="fold${open ? ' open' : ''}" id="fold-${id}"><button class="fold-h" data-fold="${id}" aria-expanded="${open}"><span>${title}</span><b>${badge}</b>${ICON.chev}</button><div class="fold-body">${body}</div></section>`;
 }
 
 function routeView() {
@@ -212,14 +210,15 @@ function routeView() {
   h += `<p class="q">¿Cuándo la vas a hacer?</p><label class="field">📅 <input type="date" id="date" value="${esc(state.date)}" aria-label="¿Cuándo la vas a hacer?"></label>`;
   h += `<div class="card plan"><h3>El plan</h3><p>${esc(strat.text)}</p><div class="badges">${strat.chips.map((c) => `<span class="badge ${c.type}">${esc(c.text)}</span>`).join('')}</div></div>`;
   h += `<p class="hint">IF ${num(plan.IF, 2)} · NP ${Math.round(plan.np)} W · media ${Math.round(plan.avgPower)} W · ${Math.round(plan.kj)} kJ · TSS ≈ ${Math.round(plan.tss)} <span class="note">(estimado con un modelo físico propio, no medido)</span></p>`;
-  h += segmentsHtml() + nutritionHtml();
+  h += fold('segs', 'Tramos', plan.segments.length, segmentsHtml()) + fold('nutri', 'Nutrición', fuel.badge(), fuel.summaryHtml());
   return `<div id="routeroot">${h}</div>`;
 }
 
 function render() {
-  if (state.view === 'route' && !plan) state.view = 'home';
-  app.innerHTML = state.view === 'route' ? routeView() : homeView();
+  if ((state.view === 'route' || state.view === 'fuel') && !plan) state.view = 'home';
+  app.innerHTML = state.view === 'fuel' ? fuel.view() : state.view === 'route' ? routeView() : homeView();
   if (state.view === 'route') bindScrub($('#prof'), $('#scrub'));
+  if (state.view === 'fuel') fuel.bind();
 }
 
 // ---------- Interacción ----------
@@ -246,12 +245,14 @@ function bindScrub(svg, out, onMove, { keep = false } = {}) {
   return show;
 }
 
-window.addEventListener('popstate', () => { if (state.view === 'route') { state.view = 'home'; render(); } });
+window.addEventListener('popstate', () => { if (state.view === 'fuel') state.view = 'route'; else if (state.view === 'route') state.view = 'home'; else return; render(); });
+function pushFuel() { history.pushState({ v: 'fuel' }, ''); state.view = 'fuel'; render(); window.scrollTo(0, 0); }
 function pushRoute() { history.pushState({ v: 'route' }, ''); state.view = 'route'; render(); window.scrollTo(0, 0); }
 function openRoute() { if (state.view === 'route') render(); else pushRoute(); }
 
 function setOpen(i) {
   state.open = state.open === i ? -1 : i;
+  if (state.open >= 0) state.fold.segs = true;
   render();
   if (state.open >= 0) $('#seg' + i)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
@@ -284,7 +285,7 @@ async function useExample() {
   } catch { toast('No se pudo cargar el ejemplo'); }
 }
 
-function dlg(html) { const d = $('#dialog'); d.innerHTML = html; if (!d.open) d.showModal(); return d; }
+function dlg(html) { const d = $('#dialog'); d.onclick = d.onchange = null; d.innerHTML = html; if (!d.open) d.showModal(); return d; }
 
 function chooseDialog() {
   const d = dlg(`<form method="dialog"><h2>Elige tu prueba</h2>
@@ -323,8 +324,9 @@ function menuDialog() {
   dlg(`<div class="menu">${items.map(([a, t]) => `<button data-act="${a}">${t}</button>`).join('')}</div>`);
 }
 
+const fullText = () => planAsText(plan, state.saved.name) + '\n\nAvituallamiento\n' + fuel.asText();
 async function share() {
-  const text = planAsText(plan, nutri, state.saved.name);
+  const text = fullText();
   try {
     if (navigator.share) await navigator.share({ title: `Plan: ${state.saved.name}`, text });
     else { await navigator.clipboard.writeText(text); toast('Plan copiado'); }
@@ -332,7 +334,7 @@ async function share() {
 }
 function download() {
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([planAsText(plan, nutri, state.saved.name)], { type: 'text/plain' }));
+  a.href = URL.createObjectURL(new Blob([fullText()], { type: 'text/plain' }));
   a.download = (state.saved.name || 'plan').replace(/[^\w-]+/g, '-') + '-plan.txt'; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
@@ -380,6 +382,13 @@ function closeMap() { const el = $('#mapview'); if (el) { el._map?.remove(); el.
 
 // ---------- Eventos ----------
 document.addEventListener('click', async (ev) => {
+  if ((state.view === 'route' || state.view === 'fuel') && fuel.onClick(ev)) return;
+  const foldBtn = ev.target.closest('[data-fold]');
+  if (foldBtn) {
+    const id = foldBtn.dataset.fold, sec = $('#fold-' + id), open = !sec.classList.contains('open');
+    sec.classList.toggle('open', open); foldBtn.setAttribute('aria-expanded', open); state.fold[id] = open;
+    return;
+  }
   const segBtn = ev.target.closest('[data-seg]');
   if (segBtn && state.view === 'route') { setOpen(+segBtn.dataset.seg); return; }
   const objBtn = ev.target.closest('[data-obj]');
@@ -388,7 +397,7 @@ document.addEventListener('click', async (ev) => {
   if (!a) return;
   if (a !== 'pick' && a !== 'example') { /* el menú se cierra al elegir */ const d = $('#dialog'); if (d.open && d.querySelector('.menu')) d.close(); }
   switch (a) {
-    case 'home': history.back(); break;
+    case 'home': case 'fback': history.back(); break;
     case 'route': pushRoute(); break;
     case 'choose': $('#dialog').open && $('#dialog').close(); chooseDialog(); break;
     case 'pick': $('#file').click(); break;
@@ -418,6 +427,9 @@ let imported = false;
   if (p) { state.profile = p; store.set('profile', p); imported = true; }
   if (m) history.replaceState(null, '', location.pathname + location.search);
 }
-loadTrack(); await loadWeather(); compute(); render();
+// se pinta enseguida; la previsión del tiempo (si hay fecha) llega después y solo repinta si cambia la temperatura
+try { loadTrack(); compute(); } catch (e) { console.error(e); store.del('fuelroutes'); toast('Se han reiniciado unos datos guardados dañados', 4000); try { compute(); } catch { /* sin plan */ } }
+render();
+{ const t0 = state.temp; loadWeather().then(() => { if (track && state.temp !== t0) { compute(); render(); } }); }
 if (imported) toast('Perfil actualizado desde el enlace', 3500);
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
