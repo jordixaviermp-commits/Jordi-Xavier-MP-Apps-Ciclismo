@@ -35,11 +35,42 @@ const byIdMap = (foods) => Object.fromEntries(foods.map((f) => [f.id, f]));
 
 /** Valida un alimento editado (números ≥ 0 y razonables). Devuelve el alimento limpio o null. */
 export function cleanFood(f) {
+  if (!f || f.id === undefined || f.id === null || f.id === '') return null;
   const n = (x, max) => { const v = Number(x); return Number.isFinite(v) && v >= 0 && v <= max ? v : 0; };
   const name = String(f.name || '').trim().slice(0, 40);
   if (!name || !KIND_LABEL[f.kind]) return null;
   return { id: String(f.id), name, icon: String(f.icon || '🍽️').trim().slice(0, 4) || '🍽️', kind: f.kind, unit: String(f.unit || 'ud').trim().slice(0, 20) || 'ud',
     carbs: n(f.carbs, 200), na: n(f.na, 3000), caf: n(f.caf, 400), ml: n(f.ml, 2000), salty: !!f.salty, on: f.on !== false };
+}
+
+/** Catálogo guardado: valida cada alimento y quita ids repetidos. Vacío si no queda ninguno. */
+export function cleanFoods(list) {
+  const seen = new Set();
+  return (Array.isArray(list) ? list : []).map(cleanFood).filter((f) => f && !seen.has(f.id) && seen.add(f.id));
+}
+/**
+ * Tomas y puntos guardados de una ruta: se descarta lo que no encaja (otra ruta, distancias fuera de rango,
+ * alimentos sin id, cantidades absurdas) para que unos datos antiguos o dañados nunca bloqueen la app.
+ */
+export function cleanRoute(rd, key, total = Infinity) {
+  const out = { key, custom: false, events: [], waypoints: [] };
+  if (!rd || typeof rd !== 'object' || rd.key !== key) return out;
+  const ok = (d) => Number.isFinite(d) && d >= 0 && d <= total;
+  const ids = new Set(), uid = (id, p, i) => { let v = typeof id === 'string' && id ? id : p + i; while (ids.has(v)) v += '_'; ids.add(v); return v; };
+  (Array.isArray(rd.waypoints) ? rd.waypoints : []).forEach((w, i) => {
+    const d = Number(w?.d);
+    if (w && ok(d) && WAYPOINT_TYPES[w.type]) out.waypoints.push({ id: uid(w.id, 'w', i), type: w.type, name: String(w.name || '').slice(0, 40), d });
+  });
+  if (rd.custom === true && Array.isArray(rd.events)) {
+    out.custom = true;
+    rd.events.forEach((e, i) => {
+      const d = Number(e?.d);
+      const items = (Array.isArray(e?.items) ? e.items : []).filter((it) => it && typeof it.foodId === 'string' && it.foodId)
+        .map((it) => ({ foodId: it.foodId, qty: Math.max(1, Math.min(9, Math.round(Number(it.qty)) || 1)) }));
+      if (e && ok(d) && items.length) out.events.push({ id: uid(e.id, 'm', i), d, items, ...(typeof e.waypointId === 'string' ? { waypointId: e.waypointId } : {}) });
+    });
+  }
+  return out;
 }
 
 // ---------- Objetivos de la marcha ----------
@@ -96,8 +127,11 @@ function pick(plan, foods, prefs, targets, st, ms, d, atRefill, needG) {
   if (!pool.length) return null;
   let best = null, bs = -Infinity;
   for (const f of pool) { const s = score(f, c, st, prefs, targets, needG); if (s > bs) { bs = s; best = f; } }
-  if (!best) best = pool.find((f) => !(f.caf > 0)) || pool[0];
-  const qty = Math.max(1, Math.min(3, Math.round(needG / best.carbs + 0.25))); // se redondea hacia arriba: lo que sobra se descuenta de la siguiente
+  if (!best) best = pool.find((f) => !(f.caf > 0)); // si solo quedan alimentos con cafeína y no toca, no hay toma
+  if (!best) return null;
+  // se redondea hacia arriba (lo que sobra se descuenta de la siguiente); una bebida es una unidad; la cafeína no pasa del tope
+  let qty = Math.max(1, Math.min(best.kind === 'drink' ? 1 : 3, Math.round(needG / best.carbs + 0.25)));
+  if (best.caf > 0) qty = Math.max(1, Math.min(qty, Math.floor((targets.cafMax - st.caf) / best.caf)));
   return { food: best, qty, ctx: c };
 }
 
@@ -131,13 +165,14 @@ export function generateFuel(plan, foods, prefs, targets, waypoints = []) {
       const cc = cost(t) + Math.abs(dm) * 0.6;
       if (cc < bestC) { bestC = cc; ms = t; }
     }
+    if (bestC === Infinity) continue; // ningún minuto cumple (hueco mínimo con la toma anterior): se salta esta toma
     const near = refills.find((w) => !w.used && Math.abs(w.ms - ms) <= 12 * 60000 && w.ms - prev >= 12 * 60000 && w.ms < total - 5 * 60000);
     if (near) { near.used = true; ms = near.ms; wp = near; }
     const d = wp ? wp.d : distAtMs(plan, ms);
     // lo que falta para ir al ritmo del objetivo: acumulado hasta mitad del siguiente intervalo menos lo ya previsto
     const needG = Math.max(12, Math.min(70, (targets.gph * (ms + everyMs / 2)) / 3600000 - st.total));
     const p = pick(plan, foods, prefs, targets, st, ms, d, !!wp, needG);
-    if (!p) break;
+    if (!p) continue;
     commit(st, p.food, p.qty, ms);
     events.push({ id: 'a' + i, d, ms, items: [{ foodId: p.food.id, qty: p.qty }], ...(wp ? { waypointId: wp.id } : {}) });
   }

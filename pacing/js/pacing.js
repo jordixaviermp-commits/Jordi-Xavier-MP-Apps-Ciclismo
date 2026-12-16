@@ -2,12 +2,17 @@
 // Track + ciclista + objetivo → tramos con vatios, tiempos, nutrición y texto de estrategia.
 import { findClimbs, gradeAt, pointAt, powerFor, speedFor, TERRAIN } from './track.js';
 
-/** ifTarget = factor de intensidad (potencia normalizada / FTP) que se busca en toda la ruta. */
+/**
+ * `mult` = parte del IF máximo sostenible para esa duración (ver ifMaxFor) que se busca en toda la ruta:
+ * llegar entero, buen tiempo o tirar al límite.
+ */
 export const OBJECTIVES = {
-  finish: { label: 'Terminarla', ifTarget: 0.66, carbs: 60, interval: 25, fade: 0.06 },
-  good: { label: 'Buen tiempo', ifTarget: 0.76, carbs: 75, interval: 22, fade: 0.10 },
-  max: { label: 'A tope', ifTarget: 0.85, carbs: 90, interval: 20, fade: 0.10 },
+  finish: { label: 'Terminarla', mult: 0.80, carbs: 60, interval: 25, fade: 0.06 },
+  good: { label: 'Buen tiempo', mult: 0.92, carbs: 75, interval: 22, fade: 0.10 },
+  max: { label: 'A tope', mult: 1.0, carbs: 90, interval: 20, fade: 0.10 },
 };
+/** IF (potencia normalizada / FTP) que un ciclista aficionado puede sostener según las horas: ~0,90 a 2 h, ~0,83 a 4 h, ~0,76 a 7,5 h. Aproximación. */
+export const ifMaxFor = (hours) => Math.max(0.55, Math.min(1, 0.98 - 0.11 * Math.log(Math.max(0.5, hours))));
 
 export const KIND_LABEL = { climb: 'Puerto', rolling: 'Rompepiernas', flat: 'Llano', descent: 'Descenso' };
 export const DEFAULT_PROFILE = { level: 'advanced', age: 40, weight: 72, bike: 8, ftp: 250, cda: 0.36, ctl: 0, atl: 0 };
@@ -87,6 +92,16 @@ export function segmentTrack(points, climbs = findClimbs(points)) {
   runs.sort((x, y) => x.a - y.a);
   for (let i = 1; i < runs.length; i++) runs[i].a = runs[i - 1].b;
   runs[0].a = 0; runs[runs.length - 1].b = total;
+  // tramos sueltos de menos de 800 m (no puertos): se pegan a un vecino, mejor si no es un puerto
+  for (let i = 0; i < runs.length && runs.length > 1;) {
+    const r = runs[i];
+    if (r.type !== 'climb' && r.b - r.a < 800) {
+      const L = runs[i - 1], R = runs[i + 1];
+      const into = !L ? R : !R ? L : L.type !== 'climb' ? L : R.type !== 'climb' ? R : L;
+      into.a = Math.min(into.a, r.a); into.b = Math.max(into.b, r.b);
+      runs.splice(i, 1); i = Math.max(0, i - 1);
+    } else i++;
+  }
 
   let nClimb = 0;
   return runs.map((r, i) => {
@@ -121,7 +136,7 @@ function simulate(points, segs, p, ftp, k, obj, opts, vmax) {
     while (si < segs.length - 1 && mid >= segs[si].end) si++;
     const seg = segs[si];
     const x = mid / total;
-    const prog = 1 - obj.fade + (obj.fade * 1.6) * Math.min(1, x / 0.8); // conservador al principio, más suelto al final
+    const prog = 1 - obj.fade + obj.fade * Math.min(1, x / 0.8); // conservador al principio; después, constante (no se pide más al final)
     const factor = seg.kind === 'climb' ? climbFactor(seg) : KIND_FACTOR[seg.kind];
     const pw = clamp(ftp * obj.ifTarget * k * factor * prog, 0, ftp * 1.25);
     const g = gradeAt(points, mid, 100);
@@ -152,14 +167,23 @@ export function planRoute(points, profile, objective = 'good', { terrain = 'road
   const opts = { mass: profile.weight + profile.bike, crr: T.crr, cda: profile.cda ?? T.cda };
   const vmax = T.vmax / 3.6;
   const segs = segmentTrack(points, climbs);
-  let lo = 0.4, hi = 1.6, sim = null;
-  for (let it = 0; it < 22; it++) {
-    const m = (lo + hi) / 2;
-    sim = simulate(points, segs, null, ftp, m, obj, opts, vmax);
-    if (sim.np < ftp * obj.ifTarget) lo = m; else hi = m;
+  // el IF objetivo depende de la duración, y la duración de la potencia: se itera hasta que se estabiliza
+  let ifTarget = obj.mult * ifMaxFor(5), sim = null;
+  for (let pass = 0; pass < 5; pass++) {
+    const o = { ...obj, ifTarget };
+    let lo = 0.4, hi = 1.6;
+    for (let it = 0; it < 18; it++) {
+      const m = (lo + hi) / 2;
+      sim = simulate(points, segs, null, ftp, m, o, opts, vmax);
+      if (sim.np < ftp * ifTarget) lo = m; else hi = m;
+    }
+    sim = simulate(points, segs, null, ftp, (lo + hi) / 2, o, opts, vmax);
+    sim.k = (lo + hi) / 2;
+    const next = obj.mult * ifMaxFor(sim.total / 3600000);
+    if (Math.abs(next - ifTarget) < 0.003) break;
+    ifTarget = next;
   }
-  const k = (lo + hi) / 2;
-  sim = simulate(points, segs, null, ftp, k, obj, opts, vmax);
+  const k = sim.k;
   const total = points[points.length - 1].d;
 
   const out = segs.map((s) => ({ ...s, durMs: 0, joules: 0, targets: [] }));
@@ -182,7 +206,7 @@ export function planRoute(points, profile, objective = 'good', { terrain = 'road
   }
   const hours = sim.total / 3600000;
   return {
-    objective, label: obj.label, ftp, segments: out, sim, k, step: STEP, total, totalMs: sim.total,
+    objective, label: obj.label, ftp, ifTarget, segments: out, sim, k, step: STEP, total, totalMs: sim.total,
     np: sim.np, avgPower: sim.avg, kj: sim.kj, IF: sim.np / ftp, tss: hours * (sim.np / ftp) ** 2 * 100,
     opts, climbs: out.filter((s) => s.kind === 'climb'),
   };
@@ -209,7 +233,7 @@ export function distAtMs(plan, ms) {
 
 /** Líquido (ml/h) y sodio (mg/h) según la temperatura (°C). */
 export function hydration(tempC = 17) {
-  return { mlPerHour: Math.round((450 + 25 * (tempC - 12)) / 5) * 5, naPerHour: Math.round((300 + 12 * Math.max(0, tempC - 5)) / 10) * 10 };
+  return { mlPerHour: Math.min(1000, Math.max(400, Math.round((450 + 25 * (tempC - 12)) / 5) * 5)), naPerHour: Math.round((300 + 12 * Math.max(0, tempC - 5)) / 10) * 10 };
 }
 
 // ---------- Forma y texto ----------

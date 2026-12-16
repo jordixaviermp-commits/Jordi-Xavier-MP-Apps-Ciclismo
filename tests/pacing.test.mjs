@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parseGPX, buildTrack } from '../pacing/js/track.js';
-import { planRoute, planAt, distAtMs, strategyText, freshness, hydration, profileFromQuery, OBJECTIVES, DEFAULT_PROFILE, fmtDur } from '../pacing/js/pacing.js';
+import { planRoute, planAt, distAtMs, strategyText, freshness, hydration, ifMaxFor, profileFromQuery, OBJECTIVES, DEFAULT_PROFILE, fmtDur } from '../pacing/js/pacing.js';
 
 const gpx = parseGPX(readFileSync(new URL('../pacing/ejemplo.gpx', import.meta.url), 'utf8'));
 const track = buildTrack(gpx.points);
@@ -16,11 +16,17 @@ test('los tramos cubren la ruta entera sin huecos ni solapes', () => {
   assert.ok(p.climbs.length >= 3);
 });
 
-test('la potencia normalizada de la ruta da el IF del objetivo', () => {
+test('la potencia normalizada da el IF del objetivo, que depende de la duración (no se pide reventar en 7 h)', () => {
   for (const o of Object.keys(OBJECTIVES)) {
     const p = planRoute(track.points, prof, o);
-    assert.ok(Math.abs(p.IF - OBJECTIVES[o].ifTarget) < 0.01, `${o}: IF ${p.IF}`);
+    assert.ok(Math.abs(p.IF - p.ifTarget) < 0.01, `${o}: IF ${p.IF} vs ${p.ifTarget}`);
+    assert.ok(Math.abs(p.ifTarget - OBJECTIVES[o].mult * ifMaxFor(p.totalMs / 3600000)) < 0.01, `${o}: no sigue la curva de duración`);
   }
+  const max = planRoute(track.points, prof, 'max');
+  assert.ok(max.totalMs > 6 * 3600000 && max.IF <= 0.8, `7 h a tope con IF ${max.IF}`);
+  const last = max.climbs.at(-1);
+  assert.ok(last.pHi / prof.ftp < 0.9, 'el último puerto no pide más del 90 % del FTP');
+  assert.ok(ifMaxFor(2) > ifMaxFor(4) && ifMaxFor(4) > ifMaxFor(8));
 });
 
 test('más intensidad = más vatios y menos tiempo', () => {
@@ -51,7 +57,8 @@ test('los tiempos son crecientes y distAtMs es la inversa de planAt', () => {
   assert.equal(distAtMs(p, p.totalMs + 1), p.total);
 });
 
-test('hidratación sube con el calor', () => {
+test('hidratación sube con el calor y nunca es negativa ni inferior a 400 ml/h', () => {
+  assert.ok(hydration(-8).mlPerHour >= 400 && hydration(0).mlPerHour >= 400 && hydration(45).mlPerHour <= 1000);
   assert.ok(hydration(30).mlPerHour > hydration(10).mlPerHour);
   assert.ok(hydration(30).naPerHour > hydration(10).naPerHour);
 });

@@ -42,7 +42,7 @@ test('la cafeína solo aparece en la segunda mitad y no pasa del tope', () => {
   const ev = gen({ prefs: { ...prefs, cafMax: 160 } });
   const withCaf = ev.filter((e) => e.items.some((i) => by[i.foodId].caf > 0));
   assert.ok(withCaf.length >= 1);
-  for (const e of withCaf) assert.ok(planAt(plan, e.d).ms > plan.totalMs * 0.5);
+  for (const e of withCaf) assert.ok(planAt(plan, e.d).ms > plan.totalMs * 0.5 - 60000, 'cafeína antes de la mitad'); // 1 min de margen: el tiempo se calcula cada 100 m
   assert.ok(F.summarize(plan, ev, foods, { ...targets, cafMax: 160 }).caf <= 160);
   assert.equal(gen({ prefs: { ...prefs, caffeine: false } }).some((e) => e.items.some((i) => by[i.foodId].caf > 0)), false);
 });
@@ -88,4 +88,49 @@ test('entre avituallamientos se calcula cuánto llevar y cleanFood rechaza datos
   assert.equal(F.cleanFood({ id: 'x', name: '  ', kind: 'gel' }), null);
   assert.equal(F.cleanFood({ id: 'x', name: 'Algo', kind: 'raro' }), null);
   assert.equal(F.cleanFood({ id: 'x', name: 'Algo', kind: 'gel', carbs: -5, na: 'abc' }).carbs, 0);
+});
+
+test('la cafeína nunca pasa del tope ni aparece con la cafeína desactivada, aunque solo quede un alimento con cafeína', () => {
+  const only = foods.map((f) => ({ ...f, on: f.id === 'gelcaf' }));
+  const off = { ...prefs, caffeine: false };
+  const tgOff = F.fuelTargets({ objective: 'good', weight: 69, tempC: 17, prefs: off });
+  assert.deepEqual(F.generateFuel(plan, only, off, tgOff, []), [], 'toma cafeína con la cafeína desactivada');
+  for (const gph of [75, 120, 140]) {
+    const p2 = { ...prefs, gph, cafMax: 160 }, tg = F.fuelTargets({ objective: 'good', weight: 69, tempC: 17, prefs: p2 });
+    const ev = F.generateFuel(plan, foods, p2, tg, []);
+    assert.ok(F.summarize(plan, ev, foods, tg).caf <= 160, `${gph} g/h pasa del tope`);
+  }
+  const zero = F.fuelTargets({ objective: 'good', weight: 69, tempC: 17, prefs: { ...prefs, cafMax: 0 } });
+  assert.equal(zero.cafMax, 0);
+  assert.equal(F.summarize(plan, gen({ targets: zero, prefs: { ...prefs, cafMax: 0 } }), foods, zero).caf, 0);
+});
+
+test('una bebida es una sola unidad por toma aunque falten muchos hidratos', () => {
+  const tg = F.fuelTargets({ objective: 'max', weight: 69, tempC: 17, prefs: { ...prefs, gph: 140 } });
+  for (const e of F.generateFuel(plan, foods, { ...prefs, gph: 140 }, tg, [])) for (const it of e.items) if (by[it.foodId].kind === 'drink') assert.equal(it.qty, 1);
+});
+
+test('datos guardados dañados o antiguos se sanean y nunca rompen el cálculo', () => {
+  const key = 'k';
+  assert.deepEqual(F.cleanRoute(null, key), { key, custom: false, events: [], waypoints: [] });
+  assert.deepEqual(F.cleanRoute({ key: 'otra', custom: true, events: [{ d: 1, items: [{ foodId: 'gel', qty: 1 }] }] }, key).events, []);
+  const bad = F.cleanRoute({ key, custom: true, events: null }, key);
+  assert.equal(bad.custom, false, 'unas tomas dañadas vuelven al plan automático'); assert.deepEqual(bad.events, []); assert.deepEqual(bad.waypoints, []);
+  const r = F.cleanRoute({ key, custom: true,
+    events: [{ id: 'a', d: 5000, items: [{ foodId: 'gel', qty: 99 }] }, { id: 'a', d: 9000, items: [{ foodId: 'gel', qty: '2' }] }, { d: -3, items: [{ foodId: 'gel', qty: 1 }] }, { d: 1000 }, { d: 1000, items: [{ qty: 1 }] }, null],
+    waypoints: [{ id: 'w', type: 'refill', d: 100, name: 'x'.repeat(100) }, { type: 'raro', d: 5 }, { type: 'poi', d: 9e9 }] }, key, 200000);
+  assert.deepEqual(r.events.map((e) => [e.id, e.items[0].qty]), [['a', 9], ['a_', 2]]);
+  assert.equal(r.waypoints.length, 1); assert.equal(r.waypoints[0].name.length, 40);
+  // lo saneado se puede resumir sin lanzar
+  F.summarize(plan, r.events, foods, targets); F.sectors(plan, r.events, foods, targets, r.waypoints);
+  // catálogo: ids repetidos o ausentes
+  const cat = F.cleanFoods([{ id: 'x', name: 'A', kind: 'gel', carbs: 10 }, { id: 'x', name: 'B', kind: 'gel', carbs: 99 }, { name: 'C', kind: 'gel' }, 'basura', null]);
+  assert.deepEqual(cat.map((f) => f.name), ['A']);
+  assert.deepEqual(F.cleanFoods('no es una lista'), []);
+});
+
+test('el plan automático no deja huecos mínimos entre tomas con varios avituallamientos', () => {
+  const wps = [30, 55, 80, 105, 130, 155, 180].map((km, i) => ({ id: 'w' + i, type: 'refill', d: km * 1000, name: 'Av' }));
+  const ev = F.generateFuel(plan, foods, prefs, targets, wps).map((e) => planAt(plan, e.d).ms).sort((a, b) => a - b);
+  for (let i = 1; i < ev.length; i++) assert.ok(ev[i] - ev[i - 1] >= 11.9 * 60000, `toma a solo ${(ev[i] - ev[i - 1]) / 60000} min de la anterior`);
 });

@@ -59,7 +59,7 @@ async function loadWeather() {
   try {
     const mid = pointAt(track.points, track.distance / 2);
     const url = `https://api.open-meteo.com/v1/forecast?latitude=${mid.lat.toFixed(2)}&longitude=${mid.lon.toFixed(2)}&daily=temperature_2m_max,temperature_2m_min&start_date=${state.date}&end_date=${state.date}&timezone=auto`;
-    const j = await (await fetch(url)).json();
+    const j = await (await fetch(url, AbortSignal.timeout ? { signal: AbortSignal.timeout(4000) } : undefined)).json();
     const hi = j.daily.temperature_2m_max[0], lo = j.daily.temperature_2m_min[0];
     if (Number.isFinite(hi) && Number.isFinite(lo)) { state.temp = Math.round((hi * 0.7 + lo * 0.3)); state.tempFrom = `Previsión: ${Math.round(lo)}–${Math.round(hi)} °C`; }
   } catch { state.temp = 17; }
@@ -427,6 +427,9 @@ let imported = false;
   if (p) { state.profile = p; store.set('profile', p); imported = true; }
   if (m) history.replaceState(null, '', location.pathname + location.search);
 }
-loadTrack(); await loadWeather(); compute(); render();
+// se pinta enseguida; la previsión del tiempo (si hay fecha) llega después y solo repinta si cambia la temperatura
+try { loadTrack(); compute(); } catch (e) { console.error(e); store.del('fuelroutes'); toast('Se han reiniciado unos datos guardados dañados', 4000); try { compute(); } catch { /* sin plan */ } }
+render();
+{ const t0 = state.temp; loadWeather().then(() => { if (track && state.temp !== t0) { compute(); render(); } }); }
 if (imported) toast('Perfil actualizado desde el enlace', 3500);
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});

@@ -1,7 +1,7 @@
 // Pantalla de avituallamiento: catálogo de alimentos, tomas sobre el perfil, puntos y resumen.
 // Todo lo que se guarda va al dispositivo (catálogo, ajustes y, por ruta, las tomas y puntos editados).
 import { DEFAULT_FOODS, DEFAULT_PREFS, WAYPOINT_TYPES, KIND_LABEL as FOOD_KIND, cleanFood, fuelTargets, generateFuel, suggestAt,
-  hourIsLow, summarize, sectors, itemsTotals, fuelAsText } from './fuel.js';
+  hourIsLow, summarize, sectors, itemsTotals, fuelAsText, cleanFoods, cleanRoute } from './fuel.js';
 import { planAt, fmtDur } from './pacing.js';
 
 const uid = (p) => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
@@ -10,11 +10,12 @@ const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 export function initFuel(env) {
   const { store, esc, num, dlg, toast, profileSvg, bindScrub, rerender, $ } = env;
   let foods = (() => {
-    const s = store.get('foods', null);
-    const ok = Array.isArray(s) ? s.map(cleanFood).filter(Boolean) : [];
+    const ok = cleanFoods(store.get('foods', null));
     return ok.length ? ok : DEFAULT_FOODS.map((f) => ({ ...f }));
   })();
-  let prefs = { ...DEFAULT_PREFS, ...store.get('fprefs', {}) };
+  const cleanPrefs = (p) => { const s = p && typeof p === 'object' ? p : {}, n = (x, a, b) => (Number.isFinite(Number(x)) && x !== null && x !== '' && Number(x) >= a && Number(x) <= b ? Number(x) : null);
+    return { gph: n(s.gph, 20, 140), cafMax: n(s.cafMax, 0, 600), caffeine: s.caffeine !== false, salt: s.salt !== false, maxShare: DEFAULT_PREFS.maxShare }; };
+  let prefs = cleanPrefs(store.get('fprefs', {}));
   let ctx = null, rd = null, targets = null, events = [], sum = null, secs = [];
   let tab = 'plan', cursor = null;
   const by = () => Object.fromEntries(foods.map((f) => [f.id, f]));
@@ -25,7 +26,7 @@ export function initFuel(env) {
     if (c) ctx = c;
     if (!ctx) return null;
     const key = `${ctx.name}|${Math.round(ctx.track.distance)}`;
-    if (!rd || rd.key !== key) { const s = store.get('fuelroute', null); rd = s && s.key === key ? s : { key, custom: false, events: [], waypoints: [] }; cursor = null; }
+    if (!rd || rd.key !== key) { rd = cleanRoute(store.get('fuelroutes', {})?.[key], key, ctx.track.distance); cursor = null; }
     targets = fuelTargets({ objective: ctx.objective, weight: ctx.weight, tempC: ctx.tempC, prefs });
     const base = rd.custom ? rd.events : generateFuel(ctx.plan, foods, prefs, targets, rd.waypoints);
     events = base.map((e, i) => ({ ...e, id: e.id || 'm' + i })).sort((a, b) => a.d - b.d);
@@ -33,7 +34,13 @@ export function initFuel(env) {
     secs = sectors(ctx.plan, events, foods, targets, rd.waypoints);
     return sum;
   }
-  const persist = () => store.set('fuelroute', rd);
+  /** Se guarda por ruta (las 10 últimas): editar otra ruta no borra lo de esta. */
+  const persist = () => {
+    const all = store.get('fuelroutes', {}) || {};
+    all[rd.key] = { ...rd, t: Date.now() };
+    const keep = Object.entries(all).sort((a, b) => (b[1]?.t || 0) - (a[1]?.t || 0)).slice(0, 10);
+    store.set('fuelroutes', Object.fromEntries(keep));
+  };
   /** Cualquier cambio a mano pasa el plan a «personalizado» (se queda como está aunque cambie el objetivo). */
   function edit(fn) {
     if (!rd.custom) { rd.events = events.map(({ id, d, items, waypointId }) => ({ id, d, items, ...(waypointId ? { waypointId } : {}) })); rd.custom = true; }
@@ -77,8 +84,8 @@ export function initFuel(env) {
 
   function pinsHtml() {
     const B = by(), t = total();
-    return events.map((e) => `<button class="fpin" data-ev="${esc(e.id)}" style="left:calc(${((e.d / t) * 100).toFixed(2)}% - 10px)" aria-label="Toma">${esc(B[e.items[0]?.foodId]?.icon || '🍽️')}</button>`).join('')
-      + rd.waypoints.map((w) => `<button class="fpin wp" data-wp="${esc(w.id)}" style="left:calc(${((w.d / t) * 100).toFixed(2)}% - 10px)" aria-label="Punto">${WAYPOINT_TYPES[w.type]?.icon || '🚩'}</button>`).join('');
+    return events.map((e) => `<button class="fpin" data-ev="${esc(e.id)}" style="left:calc(${((e.d / t) * 100).toFixed(2)}% - 10px)" aria-label="${esc(`Toma km ${(e.d / 1000).toFixed(0)}: ${B[e.items[0]?.foodId]?.name || ''}`)}">${esc(B[e.items[0]?.foodId]?.icon || '🍽️')}</button>`).join('')
+      + rd.waypoints.map((w) => `<button class="fpin wp" data-wp="${esc(w.id)}" style="left:calc(${((w.d / t) * 100).toFixed(2)}% - 10px)" aria-label="${esc(`${WAYPOINT_TYPES[w.type]?.label || 'Punto'} km ${(w.d / 1000).toFixed(0)}`)}">${WAYPOINT_TYPES[w.type]?.icon || '🚩'}</button>`).join('');
   }
   function addBarHtml() {
     if (cursor == null) return '<p class="hint" style="margin:8px var(--gutter)">Toca o arrastra por el perfil para elegir un kilómetro y añadir una toma o un punto ahí.</p>';
@@ -102,7 +109,7 @@ export function initFuel(env) {
           <span class="am">${Math.round(t.carbs)} g<small>${Math.round(t.na)} mg Na</small></span></button>`;
       }
     });
-    return h || '<p class="hint">Todavía no hay tomas. Toca el perfil y pulsa «Lo que toca».</p>';
+    return (h || '<p class="hint">Todavía no hay tomas. Toca el perfil y pulsa «Lo que toca».</p>') + '<div class="row2"><button class="btn primary" data-fuel="newtake">＋ Nueva toma</button></div>';
   }
   function foodsTab() {
     let h = '<p class="hint">Valores típicos por unidad: <b>revisa el envase</b> y ajústalos a lo que llevas. Los que tienen «usar» activo entran en el plan automático.</p>';
@@ -176,10 +183,11 @@ export function initFuel(env) {
     paint();
   }
   const openEv = (id) => { const e = events.find((x) => x.id === id); if (e) evDialog({ id: e.id, d: e.d, items: e.items.map((i) => ({ ...i })), waypointId: e.waypointId }, false); };
+  /** Nueva toma en el kilómetro marcado en el perfil (o a mitad de ruta si no hay), con «lo que toca» ya puesto. */
   function addHere(pick) {
-    if (cursor == null) return toast('Toca el perfil para elegir el kilómetro');
-    const s = suggestAt(ctx.plan, events, foods, prefs, targets, cursor);
-    evDialog({ id: uid('e'), d: cursor, items: pick || !s ? [] : s.items }, true, pick ? '' : s?.why || 'No hay alimentos activos en tu catálogo.');
+    const d0 = cursor ?? total() / 2;
+    const s = suggestAt(ctx.plan, events, foods, prefs, targets, d0);
+    evDialog({ id: uid('e'), d: d0, items: pick || !s ? [] : s.items }, true, pick ? '' : s?.why || 'No hay alimentos activos en tu catálogo.');
   }
 
   function foodDialog(f) {
@@ -229,19 +237,22 @@ export function initFuel(env) {
 
   function prefsDialog() {
     const d = dlg(`<form id="pf2" onsubmit="return false"><h2>Ajustes del avituallamiento</h2>
-      <label>Hidratos por hora (g/h)<input name="gph" type="number" min="20" max="140" placeholder="Según el objetivo (${targets.gph})" value="${prefs.gph || ''}"></label>
+      <label>Hidratos por hora (g/h)<input name="gph" type="number" min="20" max="140" step="1" placeholder="Según el objetivo (${targets.gph})" value="${prefs.gph || ''}"></label>
       <label class="chk"><input name="caffeine" type="checkbox"${prefs.caffeine ? ' checked' : ''}> Usar cafeína en la segunda mitad</label>
-      <label>Tope de cafeína (mg)<input name="cafMax" type="number" min="0" max="800" placeholder="3 mg por kg (${targets.cafMax} mg)" value="${prefs.cafMax ?? ''}"></label>
+      <label>Tope de cafeína (mg)<input name="cafMax" type="number" min="0" max="${Math.round(ctx.weight * 6)}" placeholder="3 mg por kg (${targets.cafMax} mg)" value="${prefs.cafMax ?? ''}"></label>
       <label class="chk"><input name="salt" type="checkbox"${prefs.salt ? ' checked' : ''}> Añadir pastillas de sales si falta sodio</label>
-      <p class="note">Los hidratos por hora dependen de lo que tu estómago tolere: sube poco a poco en los entrenos, no el día de la prueba.</p>
+      <p class="note">Los hidratos por hora dependen de lo que tu estómago tolere: por encima de ~90 g/h el intestino tiene que estar entrenado; sube poco a poco en los entrenos, no el día de la prueba.</p>
       <div class="row"><button type="button" class="btn" data-fx="cancel">Cancelar</button><button type="button" class="btn primary" data-fx="save">Guardar</button></div></form>`);
     d.onchange = null;
     d.onclick = (e) => {
       const a = e.target.closest('[data-fx]')?.dataset.fx; if (!a) return;
       if (a === 'cancel') return d.close();
       if (a === 'save') {
-        const f = new FormData($('#pf2', d)), n = (k) => { const v = parseFloat(f.get(k)); return Number.isFinite(v) && v > 0 ? v : null; };
-        prefs = { ...prefs, gph: n('gph'), cafMax: n('cafMax'), caffeine: f.get('caffeine') === 'on', salt: f.get('salt') === 'on' };
+        const f = new FormData($('#pf2', d)), num2 = (k) => { const s = String(f.get(k) ?? '').trim(); return s === '' ? null : Number(s.replace(',', '.')); };
+        const gph = num2('gph'), caf = num2('cafMax'), capMg = Math.round(ctx.weight * 6);
+        if (gph !== null && !(gph >= 20 && gph <= 140)) return toast('Los hidratos por hora deben estar entre 20 y 140');
+        if (caf !== null && !(caf >= 0 && caf <= capMg)) return toast(`El tope de cafeína debe estar entre 0 y ${capMg} mg (6 mg por kg)`);
+        prefs = { ...prefs, gph, cafMax: caf, caffeine: f.get('caffeine') === 'on', salt: f.get('salt') === 'on' };
         store.set('fprefs', prefs); d.close(); compute(); rerender();
       }
     };
@@ -274,7 +285,7 @@ export function initFuel(env) {
     else switch (d.fuel) {
       case 'open': env.open(); break;
       case 'menu': menuDialog(); break;
-      case 'addhere': addHere(false); break;
+      case 'addhere': case 'newtake': addHere(false); break;
       case 'addpick': addHere(true); break;
       case 'addwp': if (cursor != null) wpDialog(null, cursor); break;
       case 'auto': toAuto(); break;
