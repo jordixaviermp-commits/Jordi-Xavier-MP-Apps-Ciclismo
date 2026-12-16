@@ -205,59 +205,12 @@ export function distAtMs(plan, ms) {
   return Math.min(plan.total, (a - 1 + f) * plan.step);
 }
 
-// ---------- Nutrición ----------
+// ---------- Hidratación ----------
 
 /** Líquido (ml/h) y sodio (mg/h) según la temperatura (°C). */
 export function hydration(tempC = 17) {
   return { mlPerHour: Math.round((450 + 25 * (tempC - 12)) / 5) * 5, naPerHour: Math.round((300 + 12 * Math.max(0, tempC - 5)) / 10) * 10 };
 }
-
-/**
- * Tomas de hidratos: una cada `interval` min, desplazadas hasta ±8 min para no coincidir con bajadas ni rampas fuertes.
- * Se avisa «antes del segmento N» cuando justo después empieza un puerto.
- */
-export function nutritionPlan(plan, objective = 'good', tempC = 17) {
-  const obj = OBJECTIVES[objective] || OBJECTIVES.good;
-  const h = hydration(tempC);
-  const total = plan.totalMs;
-  const gph = obj.carbs;
-  const grams = Math.max(5, r5((gph * obj.interval) / 60));
-  const ml = Math.round((h.mlPerHour * obj.interval) / 60);
-  const cost = (ms) => { const g = planAt(plan, distAtMs(plan, ms)).grade; return (g < -0.03 ? 100 : 0) + (g > 0.07 ? 50 : 0) + Math.abs(g) * 100; };
-  const items = [];
-  const first = 20 * 60000, every = obj.interval * 60000;
-  let n = 0;
-  for (let base = first; base <= total - 15 * 60000; base += every) {
-    const prev = items.length ? items[items.length - 1].ms : -Infinity;
-    let best = base, bestC = Infinity;
-    for (let dm = -8; dm <= 8; dm++) {
-      const ms = base + dm * 60000;
-      if (ms < 10 * 60000 || ms > total - 5 * 60000 || ms - prev < 12 * 60000) continue;
-      const c = cost(ms) + Math.abs(dm) * 0.6;
-      if (c < bestC) { bestC = c; best = ms; }
-    }
-    const d = distAtMs(plan, best);
-    const at = planAt(plan, d);
-    const seg = at.seg;
-    const next = plan.segments[seg.id]; // segmento siguiente (id es base 1)
-    const before = next && next.kind === 'climb' && seg.kind !== 'climb' && next.startMs - best <= 10 * 60000;
-    n++;
-    const solid = n % 3 === 0 && best > 60 * 60000 && best < total - 40 * 60000 && Math.abs(at.grade) < 0.03;
-    let type, note;
-    if (solid) { type = 'solid'; note = `Come sólido con calma, ${grams} g`; }
-    else if (seg.kind === 'climb' || before) { type = 'gel'; note = `${grams} g y un par de tragos`; }
-    else { type = 'drink'; note = `Bebe y toma ${grams} g sin romper el ritmo`; }
-    const target = before ? next : seg;
-    items.push({ ms: best, d, type, grams, ml, segId: target.id, before: !!before,
-      where: before ? `Antes del segmento ${next.id}` : `En el segmento ${seg.id}`, note });
-  }
-  const hours = total / 3600000;
-  return { items, gph: Math.round((items.reduce((a, x) => a + x.grams, 0) / hours) * 10) / 10,
-    totalCarbs: items.reduce((a, x) => a + x.grams, 0), totalMl: items.reduce((a, x) => a + x.ml, 0),
-    naPerHour: h.naPerHour, mlPerHour: h.mlPerHour, count: items.length };
-}
-
-export const TYPE_LABEL = { gel: 'Gel', drink: 'Bebida', solid: 'Comida sólida' };
 
 // ---------- Forma y texto ----------
 
@@ -301,10 +254,9 @@ export function strategyText(plan, name = 'la ruta', nutri = null) {
   return { text: parts.join(' '), chips };
 }
 
-/** Plan en texto plano (para compartir o descargar). */
-export function planAsText(plan, nutri, name = 'Ruta') {
+/** Plan de ritmos en texto plano (para compartir o descargar). */
+export function planAsText(plan, name = 'Ruta') {
   const L = [`${name} · ${plan.label}`, `${fmtKm(plan.total)} · estimado ${fmtDur(plan.totalMs, true)} · NP ${Math.round(plan.np)} W · IF ${plan.IF.toFixed(2)} · TSS ${Math.round(plan.tss)}`, ''];
   for (const s of plan.segments) L.push(`${s.id}. ${s.name} · km ${(s.start / 1000).toFixed(1)}–${(s.end / 1000).toFixed(1)} · ${s.pLo}–${s.pHi} W · ${fmtDur(s.durMs)} · ${s.speedKmh.toFixed(1)} km/h`);
-  if (nutri) { L.push('', `Nutrición: ${nutri.gph} g/h, ${nutri.count} tomas`); for (const x of nutri.items) L.push(`${fmtDur(x.ms)} · ${x.where} · ${TYPE_LABEL[x.type]} · ${x.grams} g · ${x.ml} ml`); }
   return L.join('\n');
 }

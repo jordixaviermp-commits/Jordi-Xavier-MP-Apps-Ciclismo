@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parseGPX, buildTrack } from '../pacing/js/track.js';
-import { planRoute, planAt, distAtMs, nutritionPlan, strategyText, freshness, hydration, profileFromQuery, OBJECTIVES, DEFAULT_PROFILE, fmtDur } from '../pacing/js/pacing.js';
+import { planRoute, planAt, distAtMs, strategyText, freshness, hydration, profileFromQuery, OBJECTIVES, DEFAULT_PROFILE, fmtDur } from '../pacing/js/pacing.js';
 
 const gpx = parseGPX(readFileSync(new URL('../pacing/ejemplo.gpx', import.meta.url), 'utf8'));
 const track = buildTrack(gpx.points);
@@ -51,17 +51,6 @@ test('los tiempos son crecientes y distAtMs es la inversa de planAt', () => {
   assert.equal(distAtMs(p, p.totalMs + 1), p.total);
 });
 
-test('nutrición: g/h según el objetivo, sin tomas durante bajadas fuertes y «antes del segmento» ante un puerto', () => {
-  for (const o of Object.keys(OBJECTIVES)) {
-    const n = nutritionPlan(planRoute(track.points, prof, o), o, 17);
-    assert.ok(Math.abs(n.gph - OBJECTIVES[o].carbs) < OBJECTIVES[o].carbs * 0.15, `${o}: ${n.gph} g/h`);
-  }
-  const p = planRoute(track.points, prof, 'good'), n = nutritionPlan(p, 'good', 17);
-  for (const x of n.items) assert.ok(planAt(p, x.d).grade > -0.03, 'toma en bajada');
-  for (let i = 1; i < n.items.length; i++) assert.ok(n.items[i].ms - n.items[i - 1].ms >= 12 * 60000);
-  assert.ok(n.items.some((x) => x.before) || n.items.length > 5);
-});
-
 test('hidratación sube con el calor', () => {
   assert.ok(hydration(30).mlPerHour > hydration(10).mlPerHour);
   assert.ok(hydration(30).naPerHour > hydration(10).naPerHour);
@@ -74,8 +63,8 @@ test('frescura: sin datos 100 %, y baja cuando la fatiga supera a la forma', () 
 });
 
 test('la estrategia habla de datos reales de la ruta', () => {
-  const p = planRoute(track.points, prof, 'good'), n = nutritionPlan(p, 'good', 17);
-  const s = strategyText(p, 'Mi marcha', n);
+  const p = planRoute(track.points, prof, 'good');
+  const s = strategyText(p, 'Mi marcha', { gph: 75 });
   assert.match(s.text, /Mi marcha/);
   assert.ok(s.chips.some((c) => /g CH\/h/.test(c.text)));
   assert.equal(fmtDur(7 * 3600000 + 7 * 60000), '7h07');
